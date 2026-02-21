@@ -1,0 +1,944 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  addDoc, 
+  updateDoc, 
+  deleteDoc, 
+  onSnapshot, 
+  query 
+} from 'firebase/firestore';
+import { 
+  Users, 
+  BookOpen, 
+  ShieldCheck, 
+  Plus, 
+  Trash2, 
+  LogOut, 
+  ClipboardList, 
+  MessageSquare, 
+  Calendar, 
+  Trophy, 
+  CheckCircle, 
+  XCircle, 
+  Upload, 
+  ChevronRight,
+  UserPlus,
+  BarChart3,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  Clock,
+  LayoutDashboard,
+  FileText,
+  AlertCircle
+} from 'lucide-react';
+
+// --- Firebase Configuration & Initialization ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'school-management-v2';
+
+// --- Utility Functions ---
+const generateCredentials = (baseName) => {
+  const clean = baseName.replace(/\s+/g, '').toLowerCase();
+  return {
+    username: clean,
+    password: `${clean}123`
+  };
+};
+
+const getGrade = (scored, total) => {
+  if (!total || total <= 0) return 'N/A';
+  const percent = (scored / total) * 100;
+  if (percent >= 90) return { label: 'A+', color: 'text-emerald-600 bg-emerald-50' };
+  if (percent >= 80) return { label: 'A', color: 'text-green-600 bg-green-50' };
+  if (percent >= 70) return { label: 'B', color: 'text-blue-600 bg-blue-50' };
+  if (percent >= 60) return { label: 'C', color: 'text-amber-600 bg-amber-50' };
+  if (percent >= 50) return { label: 'D', color: 'text-orange-600 bg-orange-50' };
+  return { label: 'Fail', color: 'text-red-600 bg-red-50' };
+};
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [role, setRole] = useState(null); // 'admin', 'teacher', 'student'
+  const [currentClass, setCurrentClass] = useState(null);
+  const [currentUserData, setCurrentUserData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loginError, setLoginError] = useState('');
+
+  // Firestore Data States
+  const [classes, setClasses] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [assignments, setAssignments] = useState([]);
+  const [submissions, setSubmissions] = useState([]);
+  const [attendance, setAttendance] = useState([]);
+  const [announcements, setAnnouncements] = useState([]);
+  const [examSchedules, setExamSchedules] = useState([]);
+  const [examResults, setExamResults] = useState([]);
+
+  // Auth Effect
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth error:", err);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Data Fetching Effect
+  useEffect(() => {
+    if (!user) return;
+
+    const collections = ['classes', 'users', 'assignments', 'submissions', 'attendance', 'announcements', 'examSchedules', 'examResults'];
+    const unsubscribes = collections.map(colName => {
+      const q = collection(db, 'artifacts', appId, 'public', 'data', colName);
+      return onSnapshot(q, (snapshot) => {
+        const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        if (colName === 'classes') setClasses(data);
+        if (colName === 'users') setUsers(data);
+        if (colName === 'assignments') setAssignments(data);
+        if (colName === 'submissions') setSubmissions(data);
+        if (colName === 'attendance') setAttendance(data);
+        if (colName === 'announcements') setAnnouncements(data);
+        if (colName === 'examSchedules') setExamSchedules(data);
+        if (colName === 'examResults') setExamResults(data);
+      }, (err) => console.error(`Error fetching ${colName}:`, err));
+    });
+
+    return () => unsubscribes.forEach(unsub => unsub());
+  }, [user]);
+
+  // --- Login Logic ---
+  const handleLogin = (username, password) => {
+    setLoginError('');
+    if (username === 'admin' && password === 'admin123') {
+      setRole('admin');
+      return;
+    }
+
+    const foundUser = users.find(u => u.username === username && u.password === password);
+    if (foundUser) {
+      setRole(foundUser.role);
+      setCurrentUserData(foundUser);
+      if (foundUser.classId) {
+        const cls = classes.find(c => c.id === foundUser.classId);
+        setCurrentClass(cls);
+      }
+    } else {
+      setLoginError('Invalid credentials');
+    }
+  };
+
+  const handleLogout = () => {
+    setRole(null);
+    setCurrentUserData(null);
+    setCurrentClass(null);
+  };
+
+  if (loading) return (
+    <div className="flex h-screen items-center justify-center bg-slate-50">
+      <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-600"></div>
+    </div>
+  );
+
+  if (!role) return <LoginView onLogin={handleLogin} error={loginError} />;
+
+  return (
+    <div className="min-h-screen bg-slate-50 font-sans selection:bg-indigo-100 selection:text-indigo-900">
+      <nav className="bg-white/80 backdrop-blur-md border-b border-slate-200 px-6 py-4 flex justify-between items-center sticky top-0 z-50">
+        <div className="flex items-center gap-3">
+          <div className="bg-gradient-to-br from-indigo-600 to-violet-700 p-2.5 rounded-xl text-white shadow-lg shadow-indigo-200">
+            <GraduationCap size={24} />
+          </div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">EduPulse <span className="text-indigo-600 font-medium">LMS</span></h1>
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="text-right hidden sm:block">
+            <p className="text-sm font-bold text-slate-900 leading-none">{currentUserData?.name || 'System Admin'}</p>
+            <p className="text-[10px] uppercase tracking-widest font-black text-indigo-500 mt-1">{role}</p>
+          </div>
+          <button 
+            onClick={handleLogout}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-bold text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all"
+          >
+            <LogOut size={18} /> <span className="hidden sm:inline">Logout</span>
+          </button>
+        </div>
+      </nav>
+
+      <main className="p-4 md:p-8 max-w-7xl mx-auto">
+        {role === 'admin' && <AdminDashboard classes={classes} users={users} appId={appId} db={db} />}
+        {role === 'teacher' && (
+          <TeacherDashboard 
+            currentClass={currentClass} 
+            users={users} 
+            assignments={assignments}
+            submissions={submissions}
+            attendance={attendance}
+            announcements={announcements}
+            examSchedules={examSchedules}
+            examResults={examResults}
+            currentUser={currentUserData}
+            appId={appId} 
+            db={db} 
+          />
+        )}
+        {role === 'student' && (
+          <StudentDashboard 
+            currentClass={currentClass} 
+            users={users} 
+            assignments={assignments}
+            submissions={submissions}
+            attendance={attendance}
+            announcements={announcements}
+            examSchedules={examSchedules}
+            examResults={examResults}
+            currentUser={currentUserData}
+            appId={appId} 
+            db={db} 
+          />
+        )}
+      </main>
+    </div>
+  );
+};
+
+// --- View Components ---
+
+const LoginView = ({ onLogin, error }) => {
+  const [u, setU] = useState('');
+  const [p, setP] = useState('');
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 to-indigo-50 p-6">
+      <div className="max-w-md w-full bg-white rounded-[2rem] shadow-2xl p-10 border border-white">
+        <div className="text-center mb-10">
+          <div className="inline-flex items-center justify-center w-20 h-20 bg-indigo-600 text-white rounded-3xl shadow-xl shadow-indigo-200 mb-6 rotate-3">
+            <ShieldCheck size={40} />
+          </div>
+          <h2 className="text-3xl font-black text-slate-900 tracking-tight">Login Portal</h2>
+          <p className="text-slate-500 mt-2 font-medium">Access your educational dashboard</p>
+        </div>
+        <form onSubmit={(e) => { e.preventDefault(); onLogin(u, p); }} className="space-y-5">
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-400 mb-2 px-1">Username</label>
+            <input 
+              className="w-full px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all font-medium"
+              value={u} onChange={e => setU(e.target.value)} placeholder="Username" required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-400 mb-2 px-1">Password</label>
+            <input 
+              type="password"
+              className="w-full px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all font-medium"
+              value={p} onChange={e => setP(e.target.value)} placeholder="••••••••" required
+            />
+          </div>
+          {error && (
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-red-50 text-red-600 text-sm font-bold">
+              <AlertCircle size={18}/> {error}
+            </div>
+          )}
+          <button type="submit" className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-black py-4 px-4 rounded-2xl transition-all shadow-xl shadow-indigo-200 active:scale-95">
+            Sign In
+          </button>
+        </form>
+        <div className="mt-8 pt-6 border-t border-slate-50 text-center">
+          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Administrator Credentials</p>
+          <p className="text-xs text-slate-500 mt-1 font-mono">admin / admin123</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// --- ADMIN DASHBOARD ---
+const AdminDashboard = ({ classes, users, appId, db }) => {
+  const [newClassName, setNewClassName] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [studentName, setStudentName] = useState('');
+  const [showSecurity, setShowSecurity] = useState(false);
+
+  const createClass = async () => {
+    if (!newClassName) return;
+    const creds = generateCredentials(newClassName);
+    const classDoc = await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'classes'), {
+      name: newClassName,
+      leaderboardEnabled: false,
+      createdAt: Date.now()
+    });
+    
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'users'), {
+      name: `${newClassName} Teacher`,
+      username: creds.username,
+      password: creds.password,
+      role: 'teacher',
+      classId: classDoc.id
+    });
+    setNewClassName('');
+  };
+
+  const addStudent = async () => {
+    if (!studentName || !selectedClassId) return;
+    const creds = generateCredentials(studentName);
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'users'), {
+      name: studentName,
+      username: creds.username,
+      password: creds.password,
+      role: 'student',
+      classId: selectedClassId
+    });
+    setStudentName('');
+  };
+
+  const deleteClass = async (id) => {
+    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'classes', id));
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <h2 className="text-3xl font-black text-slate-900 tracking-tight">Control Board</h2>
+          <p className="text-slate-500 font-medium">System-wide administration & security</p>
+        </div>
+        <button 
+          onClick={() => setShowSecurity(!showSecurity)}
+          className={`flex items-center gap-2 px-6 py-3 rounded-2xl font-bold transition-all shadow-sm ${showSecurity ? 'bg-indigo-600 text-white shadow-indigo-100' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+        >
+          <ShieldCheck size={20} /> {showSecurity ? 'Hide Credentials' : 'Security Board'}
+        </button>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-6">
+        <div className="bg-white p-8 rounded-[2rem] border border-slate-200 shadow-sm">
+          <h3 className="text-lg font-black mb-6 flex items-center gap-3">
+            <div className="bg-indigo-100 p-2 rounded-xl text-indigo-600"><Plus size={18}/></div> Create Classroom
+          </h3>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <input 
+              className="flex-1 px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none font-medium"
+              placeholder="e.g. Science Grade 10"
+              value={newClassName}
+              onChange={e => setNewClassName(e.target.value)}
+            />
+            <button onClick={createClass} className="bg-indigo-600 text-white px-8 py-3.5 rounded-2xl font-black shadow-lg shadow-indigo-100 transition-all hover:bg-indigo-700 active:scale-95">Create</button>
+          </div>
+        </div>
+
+        <div className="bg-white p-8 rounded-[2rem] border border-slate-200 shadow-sm">
+          <h3 className="text-lg font-black mb-6 flex items-center gap-3">
+            <div className="bg-indigo-100 p-2 rounded-xl text-indigo-600"><UserPlus size={18}/></div> Register Student
+          </h3>
+          <div className="space-y-3">
+            <select 
+              className="w-full px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 outline-none font-medium appearance-none"
+              value={selectedClassId}
+              onChange={e => setSelectedClassId(e.target.value)}
+            >
+              <option value="">Select Target Classroom</option>
+              {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input 
+                className="flex-1 px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none font-medium"
+                placeholder="Full Legal Name"
+                value={studentName}
+                onChange={e => setStudentName(e.target.value)}
+              />
+              <button onClick={addStudent} className="bg-indigo-600 text-white px-8 py-3.5 rounded-2xl font-black shadow-lg shadow-indigo-100 transition-all hover:bg-indigo-700 active:scale-95">Add</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {showSecurity ? (
+        <div className="bg-white rounded-[2rem] border border-red-100 shadow-xl overflow-hidden animate-in zoom-in-95 duration-300">
+          <div className="bg-red-50 px-8 py-5 border-b border-red-100 flex items-center gap-3">
+            <div className="bg-red-600 text-white p-1.5 rounded-lg"><ShieldCheck size={18}/></div>
+            <h3 className="text-red-900 font-black tracking-tight">Sensitive Security Log</h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead>
+                <tr className="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
+                  <th className="px-8 py-4">Role</th>
+                  <th className="px-8 py-4">Name</th>
+                  <th className="px-8 py-4">Class</th>
+                  <th className="px-8 py-4">Credential Pair</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-50 font-medium">
+                {users.map(u => {
+                  const cls = classes.find(c => c.id === u.classId);
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50/50 transition-colors">
+                      <td className="px-8 py-4"><span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${u.role === 'teacher' ? 'bg-amber-100 text-amber-700' : 'bg-indigo-100 text-indigo-700'}`}>{u.role}</span></td>
+                      <td className="px-8 py-4 text-slate-900">{u.name}</td>
+                      <td className="px-8 py-4 text-slate-500 text-sm">{cls?.name || 'N/A'}</td>
+                      <td className="px-8 py-4">
+                        <div className="flex items-center gap-2">
+                          <code className="bg-slate-100 px-3 py-1 rounded-xl text-indigo-600 font-bold">{u.username}</code>
+                          <span className="text-slate-300">/</span>
+                          <code className="bg-slate-100 px-3 py-1 rounded-xl text-red-600 font-bold">{u.password}</code>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="grid md:grid-cols-3 gap-6">
+          {classes.map(c => {
+            const classUsers = users.filter(u => u.classId === c.id);
+            const teacher = classUsers.find(u => u.role === 'teacher');
+            const studentCount = classUsers.filter(u => u.role === 'student').length;
+            
+            return (
+              <div key={c.id} className="bg-white p-8 rounded-[2rem] border border-slate-200 shadow-sm flex flex-col hover:shadow-lg transition-all hover:border-indigo-200 group">
+                <div className="flex justify-between items-start mb-6">
+                  <h4 className="text-xl font-black text-slate-900 group-hover:text-indigo-600 transition-colors">{c.name}</h4>
+                  <button onClick={() => deleteClass(c.id)} className="p-2 text-slate-300 hover:text-red-600 transition-all rounded-lg hover:bg-red-50">
+                    <Trash2 size={20} />
+                  </button>
+                </div>
+                <div className="space-y-3 mt-auto">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Faculty</span>
+                    <span className="font-bold text-slate-900">{teacher?.name || 'Vacant'}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Enrollment</span>
+                    <span className="font-black text-indigo-600">{studentCount} Students</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// --- TEACHER BOARD ---
+const TeacherDashboard = ({ currentClass, users, assignments, submissions, attendance, announcements, examSchedules, examResults, currentUser, appId, db }) => {
+  const [activeTab, setActiveTab] = useState('students');
+  const [studentName, setStudentName] = useState('');
+  const [asTitle, setAsTitle] = useState('');
+  const [asDate, setAsDate] = useState('');
+  const [asMarks, setAsMarks] = useState(100);
+  const [msgContent, setMsgContent] = useState('');
+
+  // Exam Schedule Builder State
+  const [examName, setExamName] = useState('');
+  const [examRows, setExamRows] = useState([{ subject: '', date: '', time: '' }]);
+
+  // Exam Result Builder State
+  const [resExamName, setResExamName] = useState('');
+  const [resRows, setResRows] = useState([{ subject: '', totalMark: 100, scored: 0 }]);
+  const [resStudentId, setResStudentId] = useState('');
+
+  const classStudents = users.filter(u => u.classId === currentClass?.id && u.role === 'student');
+
+  const createAssignment = async () => {
+    if (!asTitle || !asDate) return;
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'assignments'), {
+      title: asTitle, dueDate: asDate, maxMarks: Number(asMarks), classId: currentClass.id, createdAt: Date.now()
+    });
+    setAsTitle('');
+  };
+
+  const createExamSchedule = async () => {
+    if (!examName || examRows.some(r => !r.subject)) return;
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'examSchedules'), {
+      name: examName, rows: examRows, classId: currentClass.id, timestamp: Date.now()
+    });
+    setExamName('');
+    setExamRows([{ subject: '', date: '', time: '' }]);
+  };
+
+  const createExamResult = async () => {
+    if (!resExamName || !resStudentId) return;
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'examResults'), {
+      examName: resExamName, studentId: resStudentId, rows: resRows, classId: currentClass.id, timestamp: Date.now()
+    });
+    setResExamName('');
+    setResStudentId('');
+    setResRows([{ subject: '', totalMark: 100, scored: 0 }]);
+  };
+
+  const markAttendance = async (studentId, status) => {
+    const today = new Date().toISOString().split('T')[0];
+    const existing = attendance.find(a => a.studentId === studentId && a.date === today);
+    if (existing) await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'attendance', existing.id), { status });
+    else await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'attendance'), { studentId, classId: currentClass.id, date: today, status });
+  };
+
+  const leaderboard = useMemo(() => {
+    return classStudents.map(s => {
+      const sSubs = submissions.filter(sub => sub.studentId === s.id);
+      const sAtt = attendance.filter(a => a.studentId === s.id && a.status === 'present');
+      const score = sSubs.reduce((acc, curr) => acc + (curr.mark || 0), 0) + (sAtt.length * 5);
+      return { ...s, totalScore: score, attendance: sAtt.length, submissions: sSubs.filter(sub => sub.graded).length };
+    }).sort((a, b) => b.totalScore - a.totalScore);
+  }, [classStudents, submissions, attendance]);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+      {/* Sidebar Navigation */}
+      <div className="lg:col-span-1 space-y-4">
+        <div className="bg-indigo-600 text-white p-8 rounded-[2rem] shadow-xl shadow-indigo-100">
+          <h2 className="text-xl font-black">{currentClass?.name}</h2>
+          <p className="opacity-70 text-[10px] font-bold uppercase tracking-widest mt-1">Class Command Centre</p>
+        </div>
+        <div className="bg-white rounded-[2rem] border border-slate-200 overflow-hidden shadow-sm">
+          {[
+            { id: 'students', label: 'Roster', icon: Users },
+            { id: 'exams', label: 'Exam Manager', icon: FileText },
+            { id: 'tasks', label: 'Grading', icon: ClipboardList },
+            { id: 'attendance', label: 'Roll Call', icon: CheckCircle },
+            { id: 'leaderboard', label: 'Rankings', icon: Trophy }
+          ].map(tab => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`w-full flex items-center gap-4 px-8 py-5 text-left transition-all ${activeTab === tab.id ? 'bg-indigo-50 text-indigo-600 border-r-4 border-indigo-600 font-black' : 'text-slate-500 hover:bg-slate-50 font-bold'}`}
+            >
+              <tab.icon size={20} /> {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Main Board Area */}
+      <div className="lg:col-span-3 space-y-6">
+        {activeTab === 'students' && (
+          <div className="bg-white rounded-[2rem] border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-8 py-6 border-b border-slate-100 flex justify-between items-center">
+              <h3 className="font-black text-slate-900">Registered Students</h3>
+              <span className="bg-slate-100 text-slate-500 text-[10px] px-3 py-1 rounded-full uppercase font-black tracking-widest">{classStudents.length} Active</span>
+            </div>
+            <div className="divide-y divide-slate-50">
+              {classStudents.map(s => (
+                <div key={s.id} className="px-8 py-5 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                  <div>
+                    <p className="font-bold text-slate-900">{s.name}</p>
+                    <p className="text-xs text-slate-400 font-mono">{s.username}</p>
+                  </div>
+                  <div className="flex gap-3">
+                    <span className="text-[10px] font-black uppercase text-indigo-500 bg-indigo-50 px-3 py-1.5 rounded-xl">Pass: {s.password}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'exams' && (
+          <div className="space-y-6">
+            {/* Exam Schedule Creator */}
+            <div className="bg-white p-8 rounded-[2rem] border border-slate-200 shadow-sm">
+              <h3 className="text-lg font-black mb-6 flex items-center gap-3">
+                <div className="bg-amber-100 p-2 rounded-xl text-amber-600"><Calendar size={18}/></div> Create Exam Schedule
+              </h3>
+              <div className="space-y-4">
+                <input className="w-full px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl font-bold" placeholder="Exam Name (e.g. Midterm 2024)" value={examName} onChange={e => setExamName(e.target.value)} />
+                {examRows.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-3 gap-3">
+                    <input className="px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm" placeholder="Subject" value={row.subject} onChange={e => {
+                      const newRows = [...examRows]; newRows[idx].subject = e.target.value; setExamRows(newRows);
+                    }} />
+                    <input type="date" className="px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm" value={row.date} onChange={e => {
+                      const newRows = [...examRows]; newRows[idx].date = e.target.value; setExamRows(newRows);
+                    }} />
+                    <input type="time" className="px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm" value={row.time} onChange={e => {
+                      const newRows = [...examRows]; newRows[idx].time = e.target.value; setExamRows(newRows);
+                    }} />
+                  </div>
+                ))}
+                <div className="flex gap-3">
+                  <button onClick={() => setExamRows([...examRows, { subject: '', date: '', time: '' }])} className="text-indigo-600 font-bold text-sm">+ Add Subject</button>
+                  <button onClick={createExamSchedule} className="flex-1 bg-indigo-600 text-white font-black py-3.5 rounded-2xl shadow-lg shadow-indigo-100">Publish Schedule</button>
+                </div>
+              </div>
+            </div>
+
+            {/* Exam Result Creator */}
+            <div className="bg-white p-8 rounded-[2rem] border border-slate-200 shadow-sm">
+              <h3 className="text-lg font-black mb-6 flex items-center gap-3">
+                <div className="bg-green-100 p-2 rounded-xl text-green-600"><Trophy size={18}/></div> Upload Exam Results
+              </h3>
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <input className="px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl font-bold" placeholder="Exam Name" value={resExamName} onChange={e => setResExamName(e.target.value)} />
+                  <select className="px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl font-bold" value={resStudentId} onChange={e => setResStudentId(e.target.value)}>
+                    <option value="">Select Student</option>
+                    {classStudents.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </div>
+                {resRows.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-3 gap-3">
+                    <input className="px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm" placeholder="Subject" value={row.subject} onChange={e => {
+                      const newRows = [...resRows]; newRows[idx].subject = e.target.value; setResRows(newRows);
+                    }} />
+                    <input type="number" className="px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm" placeholder="Total Mark" value={row.totalMark} onChange={e => {
+                      const newRows = [...resRows]; newRows[idx].totalMark = Number(e.target.value); setResRows(newRows);
+                    }} />
+                    <input type="number" className="px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm" placeholder="Scored" value={row.scored} onChange={e => {
+                      const newRows = [...resRows]; newRows[idx].scored = Number(e.target.value); setResRows(newRows);
+                    }} />
+                  </div>
+                ))}
+                <div className="flex gap-3">
+                  <button onClick={() => setResRows([...resRows, { subject: '', totalMark: 100, scored: 0 }])} className="text-green-600 font-bold text-sm">+ Add Entry</button>
+                  <button onClick={createExamResult} className="flex-1 bg-green-600 text-white font-black py-3.5 rounded-2xl shadow-lg shadow-green-100">Submit Results</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'tasks' && (
+          <div className="space-y-6">
+            <div className="bg-white p-8 rounded-[2rem] border border-slate-200 shadow-sm">
+              <h3 className="text-lg font-black mb-6">Create Assignment</h3>
+              <div className="grid md:grid-cols-3 gap-3">
+                <input className="px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl font-bold" placeholder="Title" value={asTitle} onChange={e => setAsTitle(e.target.value)} />
+                <input type="date" className="px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl font-bold" value={asDate} onChange={e => setAsDate(e.target.value)} />
+                <button onClick={createAssignment} className="bg-indigo-600 text-white font-black rounded-2xl">Post Task</button>
+              </div>
+            </div>
+            {/* Listing existing assignments would go here */}
+          </div>
+        )}
+
+        {activeTab === 'attendance' && (
+          <div className="bg-white rounded-[2rem] border border-slate-200 shadow-sm overflow-hidden">
+             <div className="p-8 border-b border-slate-100">
+               <h3 className="font-black">Daily Register</h3>
+               <p className="text-xs text-slate-400 font-bold uppercase tracking-wider">{new Date().toDateString()}</p>
+             </div>
+             <div className="divide-y divide-slate-50">
+               {classStudents.map(s => {
+                 const status = attendance.find(a => a.studentId === s.id && a.date === new Date().toISOString().split('T')[0])?.status;
+                 return (
+                   <div key={s.id} className="px-8 py-5 flex items-center justify-between">
+                     <span className="font-bold text-slate-900">{s.name}</span>
+                     <div className="flex gap-2">
+                        <button onClick={() => markAttendance(s.id, 'present')} className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${status === 'present' ? 'bg-green-600 text-white' : 'bg-slate-50 text-slate-400 border border-slate-200'}`}>Present</button>
+                        <button onClick={() => markAttendance(s.id, 'absent')} className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${status === 'absent' ? 'bg-red-600 text-white' : 'bg-slate-50 text-slate-400 border border-slate-200'}`}>Absent</button>
+                     </div>
+                   </div>
+                 );
+               })}
+             </div>
+          </div>
+        )}
+
+        {activeTab === 'leaderboard' && (
+          <div className="bg-white rounded-[2rem] border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-8 border-b border-slate-100 flex justify-between items-center">
+               <h3 className="font-black">Academic Leaderboard</h3>
+               <button onClick={async () => await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'classes', currentClass.id), { leaderboardEnabled: !currentClass.leaderboardEnabled })} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest ${currentClass.leaderboardEnabled ? 'bg-green-50 text-green-600' : 'bg-slate-50 text-slate-400'}`}>
+                 {currentClass.leaderboardEnabled ? 'Visible to Students' : 'Hidden'}
+               </button>
+            </div>
+            <table className="w-full text-left">
+              <thead>
+                <tr className="bg-slate-50 text-[10px] text-slate-400 font-black uppercase tracking-widest">
+                  <th className="px-8 py-4 text-center">Rank</th>
+                  <th className="px-8 py-4">Student</th>
+                  <th className="px-8 py-4">Attendance</th>
+                  <th className="px-8 py-4">Total Points</th>
+                </tr>
+              </thead>
+              <tbody>
+                {leaderboard.map((s, idx) => (
+                  <tr key={s.id} className="border-b border-slate-50">
+                    <td className="px-8 py-5 text-center font-black text-slate-400">#{idx + 1}</td>
+                    <td className="px-8 py-5 font-bold text-slate-900">{s.name}</td>
+                    <td className="px-8 py-5 text-slate-500 font-medium">{s.attendance} Days</td>
+                    <td className="px-8 py-5 font-black text-indigo-600">{s.totalScore}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// --- STUDENT BOARD ---
+const StudentDashboard = ({ currentClass, users, assignments, submissions, attendance, announcements, examSchedules, examResults, currentUser, appId, db }) => {
+  const [activeView, setActiveView] = useState('overview');
+
+  const studentSubmissions = submissions.filter(s => s.studentId === currentUser.id);
+  const studentAttendance = attendance.filter(a => a.studentId === currentUser.id && a.status === 'present');
+  const studentResults = examResults.filter(r => r.studentId === currentUser.id);
+
+  return (
+    <div className="space-y-8 animate-in fade-in duration-700">
+      {/* Dynamic Header */}
+      <header className="relative bg-gradient-to-br from-indigo-700 via-indigo-600 to-violet-700 p-8 md:p-12 rounded-[2.5rem] shadow-2xl shadow-indigo-200 overflow-hidden text-white">
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-2">
+            <h2 className="text-4xl md:text-5xl font-black tracking-tighter">Hi, {currentUser.name.split(' ')[0]} 👋</h2>
+            <p className="text-indigo-100 font-bold opacity-80 flex items-center gap-2">
+              <div className="bg-white/20 p-1.5 rounded-lg"><BookOpen size={16}/></div> Welcome to your {currentClass.name} Dashboard
+            </p>
+          </div>
+          <div className="flex bg-white/10 backdrop-blur-xl p-1.5 rounded-2xl border border-white/20">
+             {[
+               { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
+               { id: 'academic', label: 'Exams & Results', icon: GraduationCap },
+               { id: 'tasks', label: 'Tasks', icon: ClipboardList }
+             ].map(v => (
+               <button 
+                  key={v.id}
+                  onClick={() => setActiveView(v.id)}
+                  className={`flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-black transition-all ${activeView === v.id ? 'bg-white text-indigo-700 shadow-xl' : 'text-white/70 hover:text-white'}`}
+               >
+                 <v.icon size={18}/> <span className="hidden sm:inline">{v.label}</span>
+               </button>
+             ))}
+          </div>
+        </div>
+        <div className="absolute top-0 right-0 w-64 h-64 bg-white opacity-5 -translate-y-1/2 translate-x-1/2 rounded-full blur-3xl"></div>
+        <div className="absolute bottom-0 left-0 w-32 h-32 bg-indigo-400 opacity-10 rounded-full blur-2xl"></div>
+      </header>
+
+      {activeView === 'overview' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          {/* Main Column */}
+          <div className="lg:col-span-2 space-y-8">
+             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+               {[
+                 { label: 'Attendance', val: studentAttendance.length, unit: 'Days', col: 'bg-emerald-500' },
+                 { label: 'Avg Grade', val: studentResults.length > 0 ? 'A' : 'N/A', unit: 'Academic', col: 'bg-amber-500' },
+                 { label: 'Submissions', val: studentSubmissions.length, unit: 'Files', col: 'bg-indigo-500' },
+                 { label: 'Class Rank', val: '#4', unit: 'Position', col: 'bg-violet-500' }
+               ].map((stat, i) => (
+                 <div key={i} className="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm relative overflow-hidden group">
+                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">{stat.label}</p>
+                   <p className="text-2xl font-black text-slate-900">{stat.val}</p>
+                   <p className="text-[10px] font-bold text-slate-400">{stat.unit}</p>
+                   <div className={`absolute top-0 right-0 w-1.5 h-full ${stat.col} opacity-40`}></div>
+                 </div>
+               ))}
+             </div>
+
+             {/* Recent Progress Chart Placeholder / Visualization */}
+             <div className="bg-white p-8 rounded-[2.5rem] border border-slate-200 shadow-sm">
+                <h3 className="text-xl font-black text-slate-900 mb-6 flex items-center gap-3"><BarChart3 className="text-indigo-600"/> Monthly Performance</h3>
+                <div className="h-48 flex items-end gap-3 px-4">
+                  {[40, 65, 80, 50, 95, 75, 85].map((h, i) => (
+                    <div key={i} className="flex-1 bg-slate-50 rounded-t-xl relative group">
+                       <div style={{ height: `${h}%` }} className="bg-gradient-to-t from-indigo-600 to-indigo-400 w-full rounded-t-xl transition-all duration-1000 group-hover:from-indigo-400 group-hover:to-violet-400"></div>
+                       <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 text-[10px] font-black text-slate-300 uppercase">W{i+1}</div>
+                    </div>
+                  ))}
+                </div>
+             </div>
+
+             {/* Announcements (Bulletin) */}
+             <div className="space-y-4">
+               <h3 className="text-xl font-black text-slate-900 flex items-center gap-3 px-2"><MessageSquare className="text-indigo-600"/> Latest Updates</h3>
+               {announcements.filter(a => a.classId === currentClass.id).length === 0 && <p className="text-slate-400 p-8 text-center italic">No class news yet.</p>}
+               {announcements.filter(a => a.classId === currentClass.id).slice(0, 3).map(a => (
+                 <div key={a.id} className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex gap-4">
+                   <div className="bg-indigo-50 p-3 rounded-2xl text-indigo-600 h-fit"><AlertCircle size={20}/></div>
+                   <div>
+                     <p className="font-bold text-slate-900">{a.content}</p>
+                     <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1">{new Date(a.timestamp).toLocaleDateString()}</p>
+                   </div>
+                 </div>
+               ))}
+             </div>
+          </div>
+
+          {/* Sidebar Column */}
+          <div className="space-y-8">
+            {/* Quick Actions / Schedule */}
+            <div className="bg-slate-900 text-white p-8 rounded-[2.5rem] shadow-xl relative overflow-hidden">
+               <h3 className="text-lg font-black mb-6 flex items-center gap-3"><Clock className="text-indigo-400"/> Daily Timeline</h3>
+               <div className="space-y-6 relative">
+                 <div className="absolute left-1.5 top-0 bottom-0 w-0.5 bg-indigo-500/20"></div>
+                 {[
+                   { time: '09:00', event: 'Morning Assembly', active: true },
+                   { time: '10:30', event: 'Mathematics Block', active: false },
+                   { time: '12:00', event: 'Lunch Break', active: false },
+                   { time: '14:00', event: 'Chemistry Lab', active: false }
+                 ].map((t, i) => (
+                   <div key={i} className="flex gap-4 items-start relative z-10">
+                      <div className={`w-3 h-3 rounded-full mt-1.5 border-2 ${t.active ? 'bg-indigo-500 border-indigo-400 animate-pulse' : 'bg-slate-800 border-slate-700'}`}></div>
+                      <div>
+                        <p className={`text-xs font-black tracking-widest uppercase ${t.active ? 'text-indigo-400' : 'text-slate-500'}`}>{t.time}</p>
+                        <p className={`font-bold ${t.active ? 'text-white' : 'text-slate-400'}`}>{t.event}</p>
+                      </div>
+                   </div>
+                 ))}
+               </div>
+            </div>
+
+            {/* Leaderboard Preview */}
+            <div className="bg-white p-8 rounded-[2.5rem] border border-slate-200 shadow-sm">
+              <h3 className="text-lg font-black text-slate-900 mb-6 flex items-center justify-between">
+                Ranking <Trophy size={18} className="text-amber-500"/>
+              </h3>
+              {!currentClass.leaderboardEnabled ? (
+                <p className="text-center py-4 text-xs font-bold text-slate-400 uppercase">Hidden by Teacher</p>
+              ) : (
+                <div className="space-y-3">
+                   {users.filter(u => u.classId === currentClass.id && u.role === 'student').slice(0, 3).map((s, idx) => (
+                     <div key={s.id} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                        <div className="flex items-center gap-3">
+                           <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-black ${idx === 0 ? 'bg-amber-100 text-amber-600' : 'bg-slate-200 text-slate-600'}`}>{idx+1}</span>
+                           <span className="font-bold text-slate-900 text-sm truncate w-24">{s.name}</span>
+                        </div>
+                        <span className="text-[10px] font-black bg-indigo-100 text-indigo-600 px-2 py-1 rounded-lg">880 pts</span>
+                     </div>
+                   ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeView === 'academic' && (
+        <div className="grid grid-cols-1 gap-8">
+           {/* Exam Schedules Table */}
+           <div className="space-y-4">
+              <h3 className="text-2xl font-black text-slate-900 px-2">Upcoming Exam Schedules</h3>
+              <div className="grid md:grid-cols-2 gap-6">
+                {examSchedules.filter(e => e.classId === currentClass.id).map(e => (
+                  <div key={e.id} className="bg-white rounded-[2rem] border border-slate-200 shadow-sm overflow-hidden animate-in zoom-in-95">
+                    <div className="bg-slate-50 p-6 border-b border-slate-100 text-center">
+                      <h4 className="text-xl font-black text-indigo-600 uppercase tracking-tight">{e.name}</h4>
+                    </div>
+                    <table className="w-full text-left">
+                      <thead>
+                        <tr className="bg-slate-50/50 text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                          <th className="px-6 py-4">Subject</th>
+                          <th className="px-6 py-4">Date</th>
+                          <th className="px-6 py-4">Time</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-50">
+                        {e.rows.map((row, idx) => (
+                          <tr key={idx}>
+                            <td className="px-6 py-4 font-bold text-slate-800">{row.subject}</td>
+                            <td className="px-6 py-4 text-sm text-slate-500 font-medium">{row.date}</td>
+                            <td className="px-6 py-4 text-sm font-black text-indigo-500">{row.time}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+           </div>
+
+           {/* Exam Results Table */}
+           <div className="space-y-4">
+              <h3 className="text-2xl font-black text-slate-900 px-2">Academic Reports</h3>
+              <div className="grid md:grid-cols-2 gap-6">
+                {studentResults.map(res => (
+                  <div key={res.id} className="bg-white rounded-[2rem] border-2 border-slate-100 shadow-xl overflow-hidden">
+                    <div className="bg-indigo-600 p-6 text-center text-white">
+                      <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-80 mb-1">Official Report Card</p>
+                      <h4 className="text-2xl font-black tracking-tighter">{res.examName}</h4>
+                    </div>
+                    <table className="w-full text-left">
+                      <thead>
+                        <tr className="bg-slate-50 text-[10px] font-black text-slate-400 uppercase tracking-widest border-b border-slate-100">
+                          <th className="px-6 py-4">Subject</th>
+                          <th className="px-6 py-4">Max</th>
+                          <th className="px-6 py-4">Scored</th>
+                          <th className="px-6 py-4">Grade</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-50 font-bold">
+                        {res.rows.map((row, idx) => {
+                          const grade = getGrade(row.scored, row.totalMark);
+                          return (
+                            <tr key={idx} className="hover:bg-slate-50/50">
+                              <td className="px-6 py-4 text-slate-800">{row.subject}</td>
+                              <td className="px-6 py-4 text-slate-400 font-mono text-xs">{row.totalMark}</td>
+                              <td className="px-6 py-4 text-slate-900">{row.scored}</td>
+                              <td className="px-6 py-4">
+                                <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${grade.color}`}>
+                                  {grade.label}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+           </div>
+        </div>
+      )}
+
+      {activeView === 'tasks' && (
+        <div className="grid md:grid-cols-2 gap-6">
+           {assignments.filter(a => a.classId === currentClass.id).map(a => (
+             <div key={a.id} className="bg-white p-8 rounded-[2.5rem] border border-slate-200 shadow-sm group">
+               <div className="flex justify-between items-start mb-6">
+                 <div>
+                   <h4 className="text-2xl font-black text-slate-900 group-hover:text-indigo-600 transition-colors">{a.title}</h4>
+                   <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">Due: {a.dueDate}</p>
+                 </div>
+                 <div className="bg-indigo-50 p-2.5 rounded-2xl text-indigo-600 shadow-sm"><FileText size={24}/></div>
+               </div>
+               <div className="space-y-4">
+                  <div className="flex items-center gap-3 p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                     <Clock size={18} className="text-indigo-500"/>
+                     <p className="text-sm font-bold text-slate-600">Max Score: <span className="text-slate-900">{a.maxMarks} Points</span></p>
+                  </div>
+                  <button className="w-full bg-slate-900 hover:bg-black text-white py-4 rounded-2xl font-black transition-all active:scale-95 shadow-xl shadow-slate-100">Upload Your Work</button>
+               </div>
+             </div>
+           ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;
